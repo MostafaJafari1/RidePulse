@@ -40,31 +40,110 @@ public class DriverActor : ReceiveActor
             0
         );
 
-        // آنلاین شدن راننده
+        // تنظیم رفتار اولیه
+        SwitchBehavior(Offline);
+    }
+
+    // ========================================
+    // مدیریت متمرکز تغییر رفتار اکتور
+    // ========================================
+
+    private void SwitchBehavior(Action behavior)
+    {
+        Become(() =>
+        {
+            // ثبت رفتارهای مشترک
+            Common();
+
+            // ثبت رفتارهای اختصاصی
+            behavior();
+        });
+    }
+
+    // ========================================
+    // رفتار راننده آفلاین
+    // ========================================
+
+    private void Offline()
+    {
         Receive<GoOnline>(_ =>
         {
-            if (_state.Status == DriverStatus.Offline)
+            _state = _state with
             {
-                _state = _state with
-                {
-                    Status = DriverStatus.Available
-                };
-            }
+                Status = DriverStatus.Available
+            };
+
+            SwitchBehavior(Available);
         });
 
-        // آفلاین شدن راننده
+        Receive<TripOffer>(message =>
+        {
+            RejectTrip(message, "Driver is offline");
+        });
+
+        Receive<GoOffline>(_ => { });
+    }
+
+    // ========================================
+    // رفتار راننده آماده پذیرش سفر
+    // ========================================
+
+    private void Available()
+    {
         Receive<GoOffline>(_ =>
         {
-            if (_state.Status == DriverStatus.Available)
+            _state = _state with
             {
-                _state = _state with
-                {
-                    Status = DriverStatus.Offline
-                };
-            }
+                Status = DriverStatus.Offline
+            };
+
+            SwitchBehavior(Offline);
         });
 
-        // به‌روزرسانی موقعیت راننده
+        Receive<TripOffer>(message =>
+        {
+            // ثبت سفر جاری
+            _state = _state with
+            {
+                Status = DriverStatus.Busy,
+                CurrentTripId = message.TripId
+            };
+
+            // تغییر رفتار راننده
+            SwitchBehavior(Busy);
+
+            // اعلام پذیرش به اکتور سفر
+            Sender.Tell(new TripAccepted(
+                message.TripId,
+                _state.DriverId
+            ));
+        });
+
+        Receive<GoOnline>(_ => { });
+    }
+
+    // ========================================
+    // رفتار راننده مشغول سفر
+    // ========================================
+
+    private void Busy()
+    {
+        Receive<TripOffer>(message =>
+        {
+            RejectTrip(message, "Driver is busy");
+        });
+
+        Receive<GoOnline>(_ => { });
+
+        Receive<GoOffline>(_ => { });
+    }
+
+    // ========================================
+    // رفتارهای مشترک در تمام وضعیت‌ها
+    // ========================================
+
+    private void Common()
+    {
         Receive<UpdateLocation>(message =>
         {
             _state = _state with
@@ -74,39 +153,24 @@ public class DriverActor : ReceiveActor
             };
         });
 
-        // دریافت پیشنهاد سفر
-        Receive<TripOffer>(message =>
-        {
-            // بررسی امکان پذیرش سفر
-            if (_state.Status != DriverStatus.Available)
-            {
-                Sender.Tell(new TripRejected(
-                    message.TripId,
-                    _state.DriverId,
-                    "Driver is not available"
-                ));
-
-                return;
-            }
-
-            // تخصیص سفر و تغییر وضعیت راننده
-            _state = _state with
-            {
-                Status = DriverStatus.Busy,
-                CurrentTripId = message.TripId
-            };
-
-            // اعلام پذیرش به اکتور سفر
-            Sender.Tell(new TripAccepted(
-                message.TripId,
-                _state.DriverId
-            ));
-        });
-
-        // دریافت وضعیت فعلی راننده
         Receive<GetDriverState>(_ =>
         {
             Sender.Tell(_state);
         });
+    }
+
+    // ========================================
+    // ارسال پاسخ منفی به اکتور سفر
+    // ========================================
+
+    private void RejectTrip(
+        TripOffer message,
+        string reason)
+    {
+        Sender.Tell(new TripRejected(
+            message.TripId,
+            _state.DriverId,
+            reason
+        ));
     }
 }

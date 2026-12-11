@@ -25,7 +25,6 @@ public class TripActor : ReceiveActor
 {
     private TripState _state;
 
-    // مشخصات راننده‌ای که منتظر پاسخ او هستیم
     private string? _pendingDriverId;
     private IActorRef? _pendingDriver;
 
@@ -34,7 +33,6 @@ public class TripActor : ReceiveActor
         double latitude,
         double longitude)
     {
-        // مقداردهی اولیه وضعیت سفر
         _state = new TripState(
             tripId,
             TripStatus.Requested,
@@ -43,72 +41,115 @@ public class TripActor : ReceiveActor
             null
         );
 
-        // شروع فرایند تخصیص سفر
+        SwitchBehavior(Requested);
+    }
+
+    // مدیریت متمرکز تغییر رفتار
+    private void SwitchBehavior(Action behavior)
+    {
+        Become(() =>
+        {
+            Common();
+            behavior();
+        });
+    }
+
+    // رفتار سفر ثبت‌شده
+    private void Requested()
+    {
         Receive<DispatchToDriver>(message =>
         {
-            if (_state.Status != TripStatus.Requested)
-                return;
+            // نگهداری اطلاعات راننده پیشنهادی
+            _pendingDriverId = message.DriverId;
+            _pendingDriver = message.Driver;
 
             _state = _state with
             {
                 Status = TripStatus.Dispatching
             };
 
-            // نگهداری مشخصات راننده پیشنهادی
-            _pendingDriverId = message.DriverId;
-            _pendingDriver = message.Driver;
+            SwitchBehavior(Dispatching);
 
-            // ارسال پیشنهاد به اکتور راننده
+            // ارسال پیشنهاد سفر به اکتور راننده
             message.Driver.Tell(
                 new TripOffer(_state.TripId),
                 Self
             );
         });
+    }
 
-        // دریافت پاسخ مثبت راننده
+    // رفتار سفر در حال تخصیص
+    private void Dispatching()
+    {
         Receive<TripAccepted>(message =>
         {
-            // اعتبارسنجی پاسخ دریافتی
-            if (_state.Status != TripStatus.Dispatching ||
-                message.TripId != _state.TripId ||
-                message.DriverId != _pendingDriverId ||
-                !Sender.Equals(_pendingDriver))
+            if (!IsValidResponse(
+                message.TripId,
+                message.DriverId))
                 return;
 
-            // ثبت تخصیص موفق
             _state = _state with
             {
                 Status = TripStatus.Assigned,
                 DriverId = message.DriverId
             };
 
-            _pendingDriverId = null;
-            _pendingDriver = null;
+            ClearPendingDriver();
+
+            SwitchBehavior(Assigned);
         });
 
-        // دریافت پاسخ منفی راننده
         Receive<TripRejected>(message =>
         {
-            if (_state.Status != TripStatus.Dispatching ||
-                message.TripId != _state.TripId ||
-                message.DriverId != _pendingDriverId ||
-                !Sender.Equals(_pendingDriver))
+            if (!IsValidResponse(
+                message.TripId,
+                message.DriverId))
                 return;
 
-            // بازگرداندن سفر به وضعیت اولیه
             _state = _state with
             {
                 Status = TripStatus.Requested
             };
 
-            _pendingDriverId = null;
-            _pendingDriver = null;
+            ClearPendingDriver();
+
+            SwitchBehavior(Requested);
         });
 
-        // دریافت وضعیت فعلی سفر
+        // جلوگیری از تخصیص هم‌زمان
+        Receive<DispatchToDriver>(_ => { });
+    }
+
+    // رفتار سفر تخصیص‌یافته
+    private void Assigned()
+    {
+        // جلوگیری از تخصیص مجدد
+        Receive<DispatchToDriver>(_ => { });
+    }
+
+    // ثبت Handlerهای مشترک
+    private void Common()
+    {
         Receive<GetTripState>(_ =>
         {
             Sender.Tell(_state);
         });
+    }
+
+    // اعتبارسنجی پاسخ راننده
+    private bool IsValidResponse(
+        string tripId,
+        string driverId)
+    {
+        return tripId == _state.TripId &&
+               driverId == _pendingDriverId &&
+               Sender.Equals(_pendingDriver);
+    }
+
+    // پاک کردن اطلاعات راننده پیشنهادی
+    private void ClearPendingDriver()
+    {
+        _pendingDriverId = null;
+        _pendingDriver = null;
     }
 }
