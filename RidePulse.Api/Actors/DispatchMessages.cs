@@ -2,26 +2,29 @@
 
 namespace RidePulse.Api.Actors;
 
-// دستور شروع تخصیص سفر به یک راننده مشخص
+// درخواست شروع تخصیص سفر به راننده
 public record DispatchToDriver(
     string DriverId,
     IActorRef Driver
 );
 
-// پیشنهاد سفر به راننده
+// پیشنهاد سفر همراه با شناسه تلاش تخصیص
 public record TripOffer(
-    string TripId
+    string TripId,
+    Guid DispatchAttemptId
 );
 
-// پاسخ مثبت راننده به پیشنهاد سفر
+// پاسخ مثبت راننده به یک تلاش مشخص
 public record TripAccepted(
     string TripId,
-    string DriverId
+    string DriverId,
+    Guid DispatchAttemptId
 );
 
-// پاسخ منفی راننده به پیشنهاد سفر
+// پاسخ منفی راننده به یک تلاش مشخص
 public record TripRejected(
     string TripId,
     string DriverId,
+    Guid DispatchAttemptId,
     string Reason
 );

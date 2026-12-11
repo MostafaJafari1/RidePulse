@@ -14,7 +14,8 @@ public record DriverState(
     DriverStatus Status,
     double Latitude,
     double Longitude,
-    string? CurrentTripId = null
+    string? CurrentTripId = null,
+    Guid? CurrentDispatchAttemptId = null
 );
 
 public record GoOnline;
@@ -26,9 +27,22 @@ public record UpdateLocation(
     double Longitude
 );
 
-public class DriverActor : ReceiveActor
+public class DriverActor : ReceiveActor, IWithTimers
 {
     private DriverState _state;
+
+    // پیام داخلی برای ارسال پاسخ با تأخیر
+    private record SendDelayedAcceptance(
+        TripAccepted Response,
+        IActorRef ReplyTo
+    );
+
+    // مدت زمان تأخیر آزمایشی
+    private static readonly TimeSpan ResponseDelay =
+        TimeSpan.FromSeconds(15);
+
+    // مدیریت تایمرهای اکتور
+    public ITimerScheduler Timers { get; set; } = null!;
 
     public DriverActor(string driverId)
     {
@@ -40,22 +54,18 @@ public class DriverActor : ReceiveActor
             0
         );
 
-        // تنظیم رفتار اولیه
         SwitchBehavior(Offline);
     }
 
     // ========================================
-    // مدیریت متمرکز تغییر رفتار اکتور
+    // مدیریت متمرکز تغییر رفتار
     // ========================================
 
     private void SwitchBehavior(Action behavior)
     {
         Become(() =>
         {
-            // ثبت رفتارهای مشترک
             Common();
-
-            // ثبت رفتارهای اختصاصی
             behavior();
         });
     }
@@ -102,21 +112,20 @@ public class DriverActor : ReceiveActor
 
         Receive<TripOffer>(message =>
         {
-            // ثبت سفر جاری
+            // ثبت سفر و شناسه تلاش تخصیص
             _state = _state with
             {
                 Status = DriverStatus.Busy,
-                CurrentTripId = message.TripId
+                CurrentTripId = message.TripId,
+                CurrentDispatchAttemptId =
+                    message.DispatchAttemptId
             };
 
             // تغییر رفتار راننده
             SwitchBehavior(Busy);
 
-            // اعلام پذیرش به اکتور سفر
-            Sender.Tell(new TripAccepted(
-                message.TripId,
-                _state.DriverId
-            ));
+            // ارسال پاسخ مثبت با همان شناسه تلاش
+            AcceptTrip(message);
         });
 
         Receive<GoOnline>(_ => { });
@@ -130,6 +139,7 @@ public class DriverActor : ReceiveActor
     {
         Receive<TripOffer>(message =>
         {
+            // رد پیشنهاد جدید
             RejectTrip(message, "Driver is busy");
         });
 
@@ -139,7 +149,7 @@ public class DriverActor : ReceiveActor
     }
 
     // ========================================
-    // رفتارهای مشترک در تمام وضعیت‌ها
+    // ثبت Handlerهای مشترک
     // ========================================
 
     private void Common()
@@ -157,6 +167,50 @@ public class DriverActor : ReceiveActor
         {
             Sender.Tell(_state);
         });
+
+        // ارسال پاسخ زمان‌بندی‌شده به اکتور سفر
+        Receive<SendDelayedAcceptance>(message =>
+        {
+            message.ReplyTo.Tell(
+                message.Response,
+                Self
+            );
+        });
+    }
+
+    // ========================================
+    // ارسال پاسخ مثبت به اکتور سفر
+    // ========================================
+
+    private void AcceptTrip(TripOffer message)
+    {
+        // ایجاد پاسخ پذیرش سفر
+        var response = new TripAccepted(
+            message.TripId,
+            _state.DriverId,
+            message.DispatchAttemptId
+        );
+
+        // ذخیره مرجع اکتور درخواست‌کننده
+        var replyTo = Sender;
+
+        // فقط راننده 101 با تأخیر پاسخ می‌دهد
+        if (_state.DriverId == "101")
+        {
+            Timers.StartSingleTimer(
+                message.DispatchAttemptId,
+                new SendDelayedAcceptance(
+                    response,
+                    replyTo
+                ),
+                ResponseDelay
+            );
+
+            return;
+        }
+
+        // سایر رانندگان بلافاصله پاسخ می‌دهند
+        replyTo.Tell(response, Self);
     }
 
     // ========================================
@@ -170,6 +224,7 @@ public class DriverActor : ReceiveActor
         Sender.Tell(new TripRejected(
             message.TripId,
             _state.DriverId,
+            message.DispatchAttemptId,
             reason
         ));
     }
