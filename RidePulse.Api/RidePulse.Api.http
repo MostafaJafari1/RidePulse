@@ -1,9 +1,12 @@
 @baseUrl = http://localhost:5171
 
-### 01 - ایجاد راننده اول و بررسی وضعیت Offline
-GET {{baseUrl}}/drivers/101
+### آنلاین کردن راننده دارای تأخیر
+POST {{baseUrl}}/drivers/101/online
 
-### 02 - ایجاد سفر اول
+### آنلاین کردن راننده عادی
+POST {{baseUrl}}/drivers/102/online
+
+### ایجاد سفر
 POST {{baseUrl}}/trips
 Content-Type: application/json
 
@@ -13,75 +16,26 @@ Content-Type: application/json
     "longitude": 51.40
 }
 
-### 03 - تخصیص سفر به راننده آفلاین
+### تخصیص سفر به راننده دارای تأخیر
 POST {{baseUrl}}/trips/1001/dispatch/101
 
-### 04 - سفر باید در وضعیت Requested باشد
+### بررسی فوری وضعیت سفر
 GET {{baseUrl}}/trips/1001
 
-### 05 - آنلاین کردن راننده اول
-POST {{baseUrl}}/drivers/101/online
-
-### 06 - راننده باید Available باشد
-GET {{baseUrl}}/drivers/101
-
-### 07 - تخصیص مجدد سفر اول
-POST {{baseUrl}}/trips/1001/dispatch/101
-
-### 08 - سفر باید Assigned باشد
+### بررسی وضعیت سفر پس از 11 ثانیه
 GET {{baseUrl}}/trips/1001
 
-### 09 - راننده باید Busy باشد
-GET {{baseUrl}}/drivers/101
-
-### 10 - ایجاد سفر دوم
-POST {{baseUrl}}/trips
-Content-Type: application/json
-
-{
-    "tripId": "1002",
-    "latitude": 35.76,
-    "longitude": 51.42
-}
-
-### 11 - تخصیص سفر دوم به راننده مشغول
-POST {{baseUrl}}/trips/1002/dispatch/101
-
-### 12 - سفر دوم باید Requested باشد
-GET {{baseUrl}}/trips/1002
-
-### 13 - تلاش برای آفلاین کردن راننده مشغول
-POST {{baseUrl}}/drivers/101/offline
-
-### 14 - راننده باید همچنان Busy باشد
-GET {{baseUrl}}/drivers/101
-
-### 15 - به‌روزرسانی موقعیت راننده مشغول
-PUT {{baseUrl}}/drivers/101/location
-Content-Type: application/json
-
-{
-    "latitude": 35.80,
-    "longitude": 51.45
-}
-
-### 16 - بررسی موقعیت جدید راننده
-GET {{baseUrl}}/drivers/101
-
-### 17 - آنلاین کردن راننده دوم
-POST {{baseUrl}}/drivers/102/online
-
-### 18 - تخصیص سفر دوم به راننده دوم
-POST {{baseUrl}}/trips/1002/dispatch/102
-
-### 19 - بررسی سفر دوم
-GET {{baseUrl}}/trips/1002
-
-### 20 - بررسی راننده دوم
-GET {{baseUrl}}/drivers/102
-
-### 21 - تلاش برای تخصیص مجدد سفر اول
+### تخصیص سفر به راننده دوم
 POST {{baseUrl}}/trips/1001/dispatch/102
 
-### 22 - سفر اول باید همچنان متعلق به راننده 101 باشد
+### بررسی تخصیص موفق
 GET {{baseUrl}}/trips/1001
+
+### بررسی مجدد پس از رسیدن پاسخ دیررس
+GET {{baseUrl}}/trips/1001
+
+### بررسی وضعیت راننده اول
+GET {{baseUrl}}/drivers/101
+
+### بررسی وضعیت راننده دوم
+GET {{baseUrl}}/drivers/102
