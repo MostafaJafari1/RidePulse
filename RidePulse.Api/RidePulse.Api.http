@@ -1,0 +1,54 @@
+@baseUrl = http://localhost:5171
+
+### آنلاین کردن راننده اول
+POST {{baseUrl}}/drivers/101/online
+
+### آنلاین کردن راننده دوم
+POST {{baseUrl}}/drivers/102/online
+
+### بررسی وضعیت راننده اول
+GET {{baseUrl}}/drivers/101
+
+### ایجاد سفر اول
+POST {{baseUrl}}/trips
+Content-Type: application/json
+
+{
+    "tripId": "1001",
+    "latitude": 35.75,
+    "longitude": 51.40
+}
+
+### ایجاد سفر دوم
+POST {{baseUrl}}/trips
+Content-Type: application/json
+
+{
+    "tripId": "1002",
+    "latitude": 35.76,
+    "longitude": 51.41
+}
+
+### تخصیص سفر اول به راننده اول
+POST {{baseUrl}}/trips/1001/dispatch/101
+
+### بررسی وضعیت سفر اول
+GET {{baseUrl}}/trips/1001
+
+### بررسی وضعیت راننده اول
+GET {{baseUrl}}/drivers/101
+
+### تلاش برای تخصیص سفر دوم به همان راننده
+POST {{baseUrl}}/trips/1002/dispatch/101
+
+### بررسی وضعیت سفر دوم
+GET {{baseUrl}}/trips/1002
+
+### تخصیص سفر دوم به راننده دوم
+POST {{baseUrl}}/trips/1002/dispatch/102
+
+### بررسی وضعیت نهایی سفر دوم
+GET {{baseUrl}}/trips/1002
+
+### بررسی وضعیت راننده دوم
+GET {{baseUrl}}/drivers/102
