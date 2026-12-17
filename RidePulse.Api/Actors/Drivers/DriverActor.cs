@@ -1,28 +1,6 @@
-﻿using Akka.Actor;
+using Akka.Actor;
 
 namespace RidePulse.Api.Actors;
-
-public enum DriverStatus
-{
-    Offline,
-    Available,
-    Busy,
-    Reserved
-}
-
-public record DriverState(
-    string DriverId,
-    DriverStatus Status,
-    double Latitude,
-    double Longitude,
-    string? CurrentTripId = null,
-    Guid? CurrentDispatchAttemptId = null
-);
-
-public record GoOnline;
-public record GoOffline;
-public record GetDriverState;
-public record UpdateLocation(double Latitude, double Longitude);
 
 public class DriverActor : ReceiveActor, IWithTimers
 {
@@ -61,6 +39,7 @@ public class DriverActor : ReceiveActor, IWithTimers
     {
         Become(() =>
         {
+            // رفتار اختصاصی باید پیش از پاسخ‌های پیش‌فرض ثبت شود.
             behavior();
             Common();
         });
@@ -75,7 +54,6 @@ public class DriverActor : ReceiveActor, IWithTimers
         });
 
         Receive<TripOffer>(message => RejectOffer(message, "Driver is offline"));
-        Receive<GoOffline>(_ => { });
     }
 
     private void Available()
@@ -86,34 +64,7 @@ public class DriverActor : ReceiveActor, IWithTimers
             SwitchBehavior(Offline);
         });
 
-        Receive<TripOffer>(message =>
-        {
-            if (_closedAttempts.Contains((message.TripId, message.DispatchAttemptId, Sender)))
-            {
-                RejectOffer(message, "Dispatch attempt is already closed");
-                return;
-            }
-
-            // پذیرش اولیه فقط رزرو است، نه تخصیص قطعی.
-            _reservationOwner = Sender;
-            _state = _state with
-            {
-                Status = DriverStatus.Reserved,
-                CurrentTripId = message.TripId,
-                CurrentDispatchAttemptId = message.DispatchAttemptId
-            };
-
-            SwitchBehavior(Reserved);
-
-            Timers.StartSingleTimer(
-                ReservationTimerKey,
-                new ReservationTimeout(message.DispatchAttemptId),
-                _reservationDuration);
-
-            ReplyReserved(message);
-        });
-
-        Receive<GoOnline>(_ => { });
+        Receive<TripOffer>(TryReserve);
     }
 
     private void Reserved()
@@ -127,48 +78,9 @@ public class DriverActor : ReceiveActor, IWithTimers
                 RejectOffer(message, "Driver is reserved");
         });
 
-        Receive<ConfirmAssignment>(message =>
-        {
-            if (!MatchesCurrentAssignment(message.TripId, message.DispatchAttemptId))
-            {
-                RejectConfirmation(message, "Reservation does not match");
-                return;
-            }
+        Receive<ConfirmAssignment>(ConfirmReservation);
 
-            Timers.Cancel(ReservationTimerKey);
-            _state = _state with { Status = DriverStatus.Busy };
-            SwitchBehavior(Busy);
-
-            ReplyConfirmed(message.TripId, message.DispatchAttemptId);
-        });
-
-        Receive<CancelReservation>(message =>
-        {
-            if (MatchesCurrentAssignment(message.TripId, message.DispatchAttemptId))
-                ReleaseReservation();
-            else
-                CloseAttempt(message.TripId, message.DispatchAttemptId, Sender);
-
-            Sender.Tell(new ReservationCancelled(
-                message.TripId, _state.DriverId, message.DispatchAttemptId), Self);
-        });
-
-        Receive<ReservationTimeout>(message =>
-        {
-            if (message.DispatchAttemptId != _state.CurrentDispatchAttemptId)
-                return;
-
-            var owner = _reservationOwner!;
-            var tripId = _state.CurrentTripId!;
-
-            ReleaseReservation();
-
-            owner.Tell(new ReservationExpired(
-                tripId, _state.DriverId, message.DispatchAttemptId), Self);
-        });
-
-        Receive<GoOnline>(_ => { });
-        Receive<GoOffline>(_ => { });
+        Receive<ReservationTimeout>(ExpireReservation);
     }
 
     private void Busy()
@@ -189,23 +101,6 @@ public class DriverActor : ReceiveActor, IWithTimers
             else
                 RejectConfirmation(message, "Driver is busy with another assignment");
         });
-
-        Receive<CancelReservation>(message =>
-        {
-            // لغو رزرو حق ندارد یک تخصیص قطعی را آزاد کند.
-            if (MatchesCurrentAssignment(message.TripId, message.DispatchAttemptId))
-            {
-                ReplyConfirmed(message.TripId, message.DispatchAttemptId);
-                return;
-            }
-
-            CloseAttempt(message.TripId, message.DispatchAttemptId, Sender);
-            Sender.Tell(new ReservationCancelled(
-                message.TripId, _state.DriverId, message.DispatchAttemptId), Self);
-        });
-
-        Receive<GoOnline>(_ => { });
-        Receive<GoOffline>(_ => { });
     }
 
     private void Common()
@@ -225,13 +120,88 @@ public class DriverActor : ReceiveActor, IWithTimers
         Receive<ConfirmAssignment>(message =>
             RejectConfirmation(message, "Reservation is not active"));
 
-        // لغو تکراری، یا لغوی که پیش از دریافت پیشنهاد رسیده است.
-        Receive<CancelReservation>(message =>
+        Receive<CancelReservation>(Cancel);
+        Receive<GoOnline>(_ => { });
+        Receive<GoOffline>(_ => { });
+    }
+
+    private void TryReserve(TripOffer message)
+    {
+        if (_closedAttempts.Contains((message.TripId, message.DispatchAttemptId, Sender)))
         {
+            RejectOffer(message, "Dispatch attempt is already closed");
+            return;
+        }
+
+        // پذیرش اولیه فقط رزرو است، نه تخصیص قطعی.
+        _reservationOwner = Sender;
+        _state = _state with
+        {
+            Status = DriverStatus.Reserved,
+            CurrentTripId = message.TripId,
+            CurrentDispatchAttemptId = message.DispatchAttemptId
+        };
+
+        SwitchBehavior(Reserved);
+
+        Timers.StartSingleTimer(
+            ReservationTimerKey,
+            new ReservationTimeout(message.DispatchAttemptId),
+            _reservationDuration);
+
+        ReplyReserved(message);
+    }
+
+    private void ConfirmReservation(ConfirmAssignment message)
+    {
+        if (!MatchesCurrentAssignment(message.TripId, message.DispatchAttemptId))
+        {
+            RejectConfirmation(message, "Reservation does not match");
+            return;
+        }
+
+        Timers.Cancel(ReservationTimerKey);
+        _state = _state with { Status = DriverStatus.Busy };
+        SwitchBehavior(Busy);
+
+        ReplyConfirmed(message.TripId, message.DispatchAttemptId);
+    }
+
+    private void ExpireReservation(ReservationTimeout message)
+    {
+        if (message.DispatchAttemptId != _state.CurrentDispatchAttemptId)
+            return;
+
+        var owner = _reservationOwner!;
+        var tripId = _state.CurrentTripId!;
+
+        ReleaseReservation();
+
+        owner.Tell(new ReservationExpired(
+            tripId, _state.DriverId, message.DispatchAttemptId), Self);
+    }
+
+    private void Cancel(CancelReservation message)
+    {
+        if (MatchesCurrentAssignment(message.TripId, message.DispatchAttemptId))
+        {
+            // لغو دیررس نباید راننده‌ای را که سفرش قطعی شده آزاد کند.
+            if (_state.Status == DriverStatus.Busy)
+            {
+                ReplyConfirmed(message.TripId, message.DispatchAttemptId);
+                return;
+            }
+
+            ReleaseReservation();
+        }
+        else
+        {
+            // ممکن است لغو زودتر از پیشنهاد برسد. فقط همان تلاش را می‌بندیم.
             CloseAttempt(message.TripId, message.DispatchAttemptId, Sender);
-            Sender.Tell(new ReservationCancelled(
-                message.TripId, _state.DriverId, message.DispatchAttemptId), Self);
-        });
+        }
+
+        Sender.Tell(new ReservationCancelled(
+            message.TripId, _state.DriverId, message.DispatchAttemptId), Self);
     }
 
     private bool MatchesCurrentAssignment(string tripId, Guid attemptId)

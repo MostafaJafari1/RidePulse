@@ -1,14 +1,11 @@
 using Akka.Actor;
-using Akka.TestKit.Xunit2;
 using RidePulse.Api.Actors;
 using Xunit;
 
 namespace RidePulse.Tests;
 
-public class ActorCoordinationTests : TestKit
+public class TripCoordinationTests : DispatchTestKit
 {
-    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
-
     [Fact]
     public void Normal_dispatch_assigns_the_trip_and_driver_to_the_same_attempt()
     {
@@ -28,82 +25,6 @@ public class ActorCoordinationTests : TestKit
             Assert.Equal(state.TripId, driverState.CurrentTripId);
             Assert.Equal(state.DispatchAttemptId, driverState.CurrentDispatchAttemptId);
         }, Wait);
-    }
-
-    [Fact]
-    public void Reservation_is_exclusive_and_duplicate_or_stale_messages_are_safe()
-    {
-        var driver = OnlineDriver("101");
-        var first = CreateTestProbe();
-        var second = CreateTestProbe();
-        var a = Guid.NewGuid();
-        var b = Guid.NewGuid();
-        var offer = new TripOffer("1001", a);
-
-        first.Send(driver, offer);
-        first.ExpectMsg<TripReserved>();
-        first.Send(driver, offer);
-        first.ExpectMsg<TripReserved>();
-        Assert.Equal(DriverStatus.Reserved, ReadDriver(driver).Status);
-
-        // راننده هم‌زمان نمی‌تواند برای سفر دوم رزرو شود.
-        second.Send(driver, new TripOffer("1002", b));
-        second.ExpectMsg<TripRejected>();
-
-        // حتی با شناسه درست، فرستنده متفاوت حق تأیید ندارد.
-        second.Send(driver, new ConfirmAssignment("1001", a));
-        second.ExpectMsg<AssignmentRejected>();
-
-        first.Send(driver, new CancelReservation("1001", a));
-        first.ExpectMsg<ReservationCancelled>();
-        first.Send(driver, new CancelReservation("1001", a));
-        first.ExpectMsg<ReservationCancelled>();
-
-        // تلاش بسته‌شده دوباره فعال نمی‌شود.
-        first.Send(driver, offer);
-        first.ExpectMsg<TripRejected>();
-        Assert.Equal(DriverStatus.Available, ReadDriver(driver).Status);
-
-        var c = Guid.NewGuid();
-        second.Send(driver, new TripOffer("1002", c));
-        second.ExpectMsg<TripReserved>();
-
-        first.Send(driver, new CancelReservation("1001", a));
-        first.ExpectMsg<ReservationCancelled>();
-        Assert.Equal<Guid?>(c, ReadDriver(driver).CurrentDispatchAttemptId);
-
-        var confirm = new ConfirmAssignment("1002", c);
-        second.Send(driver, confirm);
-        second.ExpectMsg<AssignmentConfirmed>();
-        second.Send(driver, confirm);
-        second.ExpectMsg<AssignmentConfirmed>();
-
-        // یک CancelReservation قدیمی نباید راننده Busy را آزاد کند.
-        second.Send(driver, new CancelReservation("1002", c));
-        second.ExpectMsg<AssignmentConfirmed>();
-        Assert.Equal(DriverStatus.Busy, ReadDriver(driver).Status);
-    }
-
-    [Fact]
-    public void Reservation_expiry_releases_driver_and_rejects_late_confirmation()
-    {
-        var driver = OnlineDriver("101", TimeSpan.FromMilliseconds(500));
-        var owner = CreateTestProbe();
-        var attempt = Guid.NewGuid();
-        var offer = new TripOffer("1001", attempt);
-
-        owner.Send(driver, offer);
-        owner.ExpectMsg<TripReserved>();
-
-        var expired = owner.ExpectMsg<ReservationExpired>(Wait);
-        Assert.Equal(attempt, expired.DispatchAttemptId);
-        Assert.Equal(DriverStatus.Available, ReadDriver(driver).Status);
-
-        owner.Send(driver, new ConfirmAssignment("1001", attempt));
-        owner.ExpectMsg<AssignmentRejected>();
-        owner.Send(driver, offer);
-        owner.ExpectMsg<TripRejected>();
-        Assert.Equal(DriverStatus.Available, ReadDriver(driver).Status);
     }
 
     [Fact]
@@ -251,34 +172,5 @@ public class ActorCoordinationTests : TestKit
 
         driver.Send(trip, confirmed);
         AwaitAssert(() => Assert.Equal(TripStatus.Assigned, ReadTrip(trip).Status), Wait);
-    }
-
-    private IActorRef OnlineDriver(string id, TimeSpan? duration = null)
-    {
-        var reservationDuration = duration ?? TimeSpan.FromSeconds(20);
-        var driver = Sys.ActorOf(Props.Create(() => new DriverActor(id, reservationDuration)));
-
-        driver.Tell(new GoOnline(), TestActor);
-        Assert.Equal(DriverStatus.Available, ReadDriver(driver).Status);
-        return driver;
-    }
-
-    private IActorRef NewTrip(string id, TimeSpan? timeout = null, TimeSpan? confirmationRetry = null)
-    {
-        var dispatch = timeout ?? TimeSpan.FromSeconds(10);
-        var retry = confirmationRetry ?? TimeSpan.FromSeconds(2);
-        return Sys.ActorOf(Props.Create(() => new TripActor(id, 35.75, 51.40, dispatch, retry)));
-    }
-
-    private DriverState ReadDriver(IActorRef driver)
-    {
-        driver.Tell(new GetDriverState(), TestActor);
-        return ExpectMsg<DriverState>(Wait);
-    }
-
-    private TripState ReadTrip(IActorRef trip)
-    {
-        trip.Tell(new GetTripState(), TestActor);
-        return ExpectMsg<TripState>(Wait);
     }
 }

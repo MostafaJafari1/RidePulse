@@ -1,27 +1,6 @@
-﻿using Akka.Actor;
+using Akka.Actor;
 
 namespace RidePulse.Api.Actors;
-
-public enum TripStatus
-{
-    Requested,
-    Dispatching,
-    Assigned,
-    Completed,
-    Cancelled,
-    Confirming
-}
-
-public record TripState(
-    string TripId,
-    TripStatus Status,
-    double Latitude,
-    double Longitude,
-    string? DriverId,
-    Guid? DispatchAttemptId = null
-);
-
-public record GetTripState;
 
 public class TripActor : ReceiveActor, IWithTimers
 {
@@ -35,8 +14,9 @@ public class TripActor : ReceiveActor, IWithTimers
     private readonly TimeSpan _confirmationRetryInterval;
 
     private TripState _state;
-    private string? _pendingDriverId;
-    private IActorRef? _pendingDriver;
+
+    // تا دریافت تأیید قطعی، شناسه راننده در وضعیت عمومی سفر ثبت نمی‌شود.
+    private DispatchToDriver? _pending;
 
     public ITimerScheduler Timers { get; set; } = null!;
 
@@ -66,6 +46,7 @@ public class TripActor : ReceiveActor, IWithTimers
     {
         Become(() =>
         {
+            // رفتار اختصاصی باید پیش از پاسخ‌های پیش‌فرض ثبت شود.
             behavior();
             Common();
         });
@@ -73,42 +54,12 @@ public class TripActor : ReceiveActor, IWithTimers
 
     private void Requested()
     {
-        Receive<DispatchToDriver>(message =>
-        {
-            var attemptId = Guid.NewGuid();
-
-            _pendingDriverId = message.DriverId;
-            _pendingDriver = message.Driver;
-            _state = _state with
-            {
-                Status = TripStatus.Dispatching,
-                DispatchAttemptId = attemptId
-            };
-
-            SwitchBehavior(Dispatching);
-
-            Timers.StartSingleTimer(
-                DispatchTimerKey, new DispatchTimeout(attemptId), _dispatchTimeout);
-
-            message.Driver.Tell(new TripOffer(_state.TripId, attemptId), Self);
-        });
+        Receive<DispatchToDriver>(StartDispatch);
     }
 
     private void Dispatching()
     {
-        Receive<TripReserved>(message =>
-        {
-            if (!IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
-                return;
-
-            Timers.Cancel(DispatchTimerKey);
-
-            // از این لحظه دیگر نباید با Timeout به راننده دیگری پیشنهاد بدهیم.
-            _state = _state with { Status = TripStatus.Confirming };
-            SwitchBehavior(Confirming);
-
-            SendConfirmation();
-        });
+        Receive<TripReserved>(BeginConfirmation);
 
         Receive<TripRejected>(message =>
         {
@@ -116,45 +67,16 @@ public class TripActor : ReceiveActor, IWithTimers
                 ReturnToRequested();
         });
 
-        Receive<ReservationExpired>(message =>
-        {
-            if (IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
-                ReturnToRequested();
-        });
+        Receive<ReservationExpired>(OnReservationExpired);
 
-        Receive<DispatchTimeout>(message =>
-        {
-            if (message.DispatchAttemptId != _state.DispatchAttemptId)
-                return;
-
-            // هنوز ConfirmAssignment ارسال نشده است؛ لغو این رزرو ایمن است.
-            _pendingDriver!.Tell(
-                new CancelReservation(_state.TripId, message.DispatchAttemptId), Self);
-
-            ReturnToRequested();
-        });
+        Receive<DispatchTimeout>(CancelTimedOutOffer);
 
         Receive<DispatchToDriver>(_ => { });
     }
 
     private void Confirming()
     {
-        Receive<AssignmentConfirmed>(message =>
-        {
-            if (!IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
-                return;
-
-            Timers.Cancel(ConfirmationTimerKey);
-
-            _state = _state with
-            {
-                Status = TripStatus.Assigned,
-                DriverId = message.DriverId
-            };
-
-            ClearPendingDriver();
-            SwitchBehavior(Assigned);
-        });
+        Receive<AssignmentConfirmed>(CompleteAssignment);
 
         Receive<AssignmentRejected>(message =>
         {
@@ -163,21 +85,9 @@ public class TripActor : ReceiveActor, IWithTimers
                 ReturnToRequested();
         });
 
-        Receive<ReservationExpired>(message =>
-        {
-            if (IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
-                ReturnToRequested();
-        });
+        Receive<ReservationExpired>(OnReservationExpired);
 
-        Receive<ConfirmationTimeout>(message =>
-        {
-            if (message.DispatchAttemptId != _state.DispatchAttemptId)
-                return;
-
-            // ممکن است راننده Busy شده باشد اما ACK گم شده باشد.
-            // همان پیام با همان AttemptId دوباره ارسال می‌شود.
-            SendConfirmation();
-        });
+        Receive<ConfirmationTimeout>(RetryConfirmation);
 
         Receive<DispatchToDriver>(_ => { });
     }
@@ -200,6 +110,84 @@ public class TripActor : ReceiveActor, IWithTimers
         Receive<ReservationCancelled>(_ => { });
     }
 
+    private void StartDispatch(DispatchToDriver message)
+    {
+        var attemptId = Guid.NewGuid();
+
+        _pending = message;
+        _state = _state with
+        {
+            Status = TripStatus.Dispatching,
+            DispatchAttemptId = attemptId
+        };
+
+        SwitchBehavior(Dispatching);
+
+        Timers.StartSingleTimer(
+            DispatchTimerKey, new DispatchTimeout(attemptId), _dispatchTimeout);
+
+        message.Driver.Tell(new TripOffer(_state.TripId, attemptId), Self);
+    }
+
+    private void BeginConfirmation(TripReserved message)
+    {
+        if (!IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
+            return;
+
+        Timers.Cancel(DispatchTimerKey);
+
+        // از این لحظه دیگر نباید با Timeout به راننده دیگری پیشنهاد بدهیم.
+        _state = _state with { Status = TripStatus.Confirming };
+        SwitchBehavior(Confirming);
+
+        SendConfirmation();
+    }
+
+    private void CancelTimedOutOffer(DispatchTimeout message)
+    {
+        if (message.DispatchAttemptId != _state.DispatchAttemptId)
+            return;
+
+        // هنوز ConfirmAssignment ارسال نشده است؛ لغو این رزرو ایمن است.
+        _pending!.Driver.Tell(
+            new CancelReservation(_state.TripId, message.DispatchAttemptId), Self);
+
+        ReturnToRequested();
+    }
+
+    private void CompleteAssignment(AssignmentConfirmed message)
+    {
+        if (!IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
+            return;
+
+        Timers.Cancel(ConfirmationTimerKey);
+
+        _state = _state with
+        {
+            Status = TripStatus.Assigned,
+            DriverId = message.DriverId
+        };
+
+        _pending = null;
+        SwitchBehavior(Assigned);
+    }
+
+    private void RetryConfirmation(ConfirmationTimeout message)
+    {
+        if (message.DispatchAttemptId != _state.DispatchAttemptId)
+            return;
+
+        // ممکن است راننده Busy شده باشد اما ACK گم شده باشد.
+        // همان پیام با همان AttemptId دوباره ارسال می‌شود.
+        SendConfirmation();
+    }
+
+    private void OnReservationExpired(ReservationExpired message)
+    {
+        if (IsValidResponse(message.TripId, message.DriverId, message.DispatchAttemptId))
+            ReturnToRequested();
+    }
+
     private void SendConfirmation()
     {
         var attemptId = _state.DispatchAttemptId!.Value;
@@ -209,15 +197,15 @@ public class TripActor : ReceiveActor, IWithTimers
             new ConfirmationTimeout(attemptId),
             _confirmationRetryInterval);
 
-        _pendingDriver!.Tell(new ConfirmAssignment(_state.TripId, attemptId), Self);
+        _pending!.Driver.Tell(new ConfirmAssignment(_state.TripId, attemptId), Self);
     }
 
     private bool IsValidResponse(string tripId, string driverId, Guid attemptId)
     {
         return tripId == _state.TripId &&
-               driverId == _pendingDriverId &&
+               driverId == _pending?.DriverId &&
                attemptId == _state.DispatchAttemptId &&
-               Sender.Equals(_pendingDriver);
+               Sender.Equals(_pending?.Driver);
     }
 
     private void ReturnToRequested()
@@ -232,13 +220,7 @@ public class TripActor : ReceiveActor, IWithTimers
             DispatchAttemptId = null
         };
 
-        ClearPendingDriver();
+        _pending = null;
         SwitchBehavior(Requested);
-    }
-
-    private void ClearPendingDriver()
-    {
-        _pendingDriverId = null;
-        _pendingDriver = null;
     }
 }

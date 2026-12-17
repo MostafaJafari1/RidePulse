@@ -1,10 +1,6 @@
-﻿
 using Akka.Actor;
 
 namespace RidePulse.Api.Actors;
-
-// درخواست دریافت یا ایجاد اکتور راننده
-public record GetOrCreateDriver(string DriverId);
 
 public class DriverManagerActor : ReceiveActor
 {
