@@ -2,29 +2,20 @@
 
 namespace RidePulse.Api.Actors;
 
-// درخواست شروع تخصیص سفر به راننده
-public record DispatchToDriver(
-    string DriverId,
-    IActorRef Driver
-);
+// ورود به فرایند تخصیص؛ همان قرارداد مرحله ششم
+public record DispatchToDriver(string DriverId, IActorRef Driver);
 
-// پیشنهاد سفر همراه با شناسه تلاش تخصیص
-public record TripOffer(
-    string TripId,
-    Guid DispatchAttemptId
-);
+// مرحله اول: پیشنهاد و رزرو موقت
+public record TripOffer(string TripId, Guid DispatchAttemptId);
+public record TripReserved(string TripId, string DriverId, Guid DispatchAttemptId);
+public record TripRejected(string TripId, string DriverId, Guid DispatchAttemptId, string Reason);
 
-// پاسخ مثبت راننده به یک تلاش مشخص
-public record TripAccepted(
-    string TripId,
-    string DriverId,
-    Guid DispatchAttemptId
-);
+// مرحله دوم: تأیید نهایی
+public record ConfirmAssignment(string TripId, Guid DispatchAttemptId);
+public record AssignmentConfirmed(string TripId, string DriverId, Guid DispatchAttemptId);
+public record AssignmentRejected(string TripId, string DriverId, Guid DispatchAttemptId, string Reason);
 
-// پاسخ منفی راننده به یک تلاش مشخص
-public record TripRejected(
-    string TripId,
-    string DriverId,
-    Guid DispatchAttemptId,
-    string Reason
-);
+// لغو یا انقضای رزرو قبل از تأیید قطعی
+public record CancelReservation(string TripId, Guid DispatchAttemptId);
+public record ReservationCancelled(string TripId, string DriverId, Guid DispatchAttemptId);
+public record ReservationExpired(string TripId, string DriverId, Guid DispatchAttemptId);

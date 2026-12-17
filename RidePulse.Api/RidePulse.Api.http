@@ -1,12 +1,18 @@
 @baseUrl = http://localhost:5171
 
-### آنلاین کردن راننده دارای تأخیر
+### 01 - آنلاین کردن راننده اول
 POST {{baseUrl}}/drivers/101/online
 
-### آنلاین کردن راننده عادی
+### 02 - آنلاین کردن راننده دوم
 POST {{baseUrl}}/drivers/102/online
 
-### ایجاد سفر
+### 03 - بررسی راننده اول (Available = 1)
+GET {{baseUrl}}/drivers/101
+
+### 04 - بررسی راننده دوم (Available = 1)
+GET {{baseUrl}}/drivers/102
+
+### 05 - ایجاد سفر اول
 POST {{baseUrl}}/trips
 Content-Type: application/json
 
@@ -16,26 +22,42 @@ Content-Type: application/json
     "longitude": 51.40
 }
 
-### تخصیص سفر به راننده دارای تأخیر
+### 06 - آغاز پروتکل رزرو و تأیید
 POST {{baseUrl}}/trips/1001/dispatch/101
 
-### بررسی فوری وضعیت سفر
+### 07 - بررسی سفر (پس از تکمیل پروتکل Assigned = 2)
 GET {{baseUrl}}/trips/1001
 
-### بررسی وضعیت سفر پس از 11 ثانیه
-GET {{baseUrl}}/trips/1001
-
-### تخصیص سفر به راننده دوم
-POST {{baseUrl}}/trips/1001/dispatch/102
-
-### بررسی تخصیص موفق
-GET {{baseUrl}}/trips/1001
-
-### بررسی مجدد پس از رسیدن پاسخ دیررس
-GET {{baseUrl}}/trips/1001
-
-### بررسی وضعیت راننده اول
+### 08 - بررسی راننده (Busy = 2 و AttemptId مطابق سفر)
 GET {{baseUrl}}/drivers/101
 
-### بررسی وضعیت راننده دوم
+### 09 - ایجاد سفر دوم
+POST {{baseUrl}}/trips
+Content-Type: application/json
+
+{
+    "tripId": "1002",
+    "latitude": 35.76,
+    "longitude": 51.41
+}
+
+### 10 - راننده مشغول است و پیشنهاد را رد می‌کند
+POST {{baseUrl}}/trips/1002/dispatch/101
+
+### 11 - پس از پردازش پاسخ باید Requested = 0 باشد
+GET {{baseUrl}}/trips/1002
+
+### 12 - تخصیص سفر دوم به راننده آزاد
+POST {{baseUrl}}/trips/1002/dispatch/102
+
+### 13 - بررسی تخصیص موفق
+GET {{baseUrl}}/trips/1002
+
+### 14 - بررسی راننده دوم
 GET {{baseUrl}}/drivers/102
+
+### 15 - تخصیص مجدد سفر اول باید نادیده گرفته شود
+POST {{baseUrl}}/trips/1001/dispatch/102
+
+### 16 - سفر اول همچنان متعلق به راننده 101 است
+GET {{baseUrl}}/trips/1001
