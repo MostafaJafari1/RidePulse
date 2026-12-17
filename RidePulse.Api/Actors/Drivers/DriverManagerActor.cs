@@ -2,10 +2,13 @@ using Akka.Actor;
 
 namespace RidePulse.Api.Actors;
 
+// مدیر برای هر شناسه راننده یک فرزند در همین سیستم اکتور نگه می‌دارد.
 public class DriverManagerActor : ReceiveActor
 {
+    // سازنده نحوه پاسخ به درخواست دریافت مرجع راننده را ثبت می‌کند.
     public DriverManagerActor()
     {
+        // نام ثابت فرزند باعث می‌شود درخواست‌های تکراری به همان اکتور برسند.
         Receive<GetOrCreateDriver>(message =>
         {
             var actorName = $"driver-{message.DriverId}";

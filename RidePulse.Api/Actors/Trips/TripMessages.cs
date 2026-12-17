@@ -10,4 +10,5 @@ public record CreateTrip(
 // درخواست دریافت اکتور سفر
 public record GetTrip(string TripId);
 
+// وضعیت سفر را بدون آغاز تلاش جدید از خود اکتور می‌خوانیم.
 public record GetTripState;
